@@ -4,9 +4,9 @@ import "sync"
 
 type StateGuardType uint8
 
-type lifecycleStateError string
+type stateGuardStateError string
 
-func (this lifecycleStateError) Error() string {
+func (this stateGuardStateError) Error() string {
 	return string(this)
 }
 

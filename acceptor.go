@@ -34,7 +34,7 @@ const (
 	ErrAcceptorStateNotRunning     AcceptorError = "erio: acceptor is not in the Running state"          // Returned by [Acceptor.Stop] when the acceptor is not running.
 	ErrAcceptorStateNotWaitRunning AcceptorError = "erio: acceptor is not in the WaitRunning state"      // Reported to errorCallback when the accept goroutine finds the acceptor in an unexpected state.
 	ErrAcceptorStateNotStopped     AcceptorError = "erio: acceptor is not in the Stopped state"          // Returned by [Acceptor.Start] when the acceptor is already started.
-	ErrAcceptorStateNotWaitStopped AcceptorError = "erio: acceptor is not in the WaitStop state"         // Returned by [Acceptor.WaitStopped] when [Acceptor.Stop] has not been called.
+	ErrAcceptorStateNotWaitStopped AcceptorError = "erio: acceptor is not in the WaitStopped state"      // Returned by [Acceptor.WaitStopped] when [Acceptor.Stop] has not been called.
 )
 
 const (

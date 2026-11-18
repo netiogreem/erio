@@ -34,7 +34,7 @@ const (
 	ErrBufferDirectorInvalidSize      BufferDirectorError = "erio: invalid write buffer size"
 	ErrBufferDirectorUninitialized    BufferDirectorError = "erio: write buffer is uninitialized"
 	ErrBufferDirectorFull             BufferDirectorError = "erio: write buffer is full"
-	ErrBufferDirectorNilWrite         BufferDirectorError = "erio: write buffer consumer is nil"
+	ErrBufferDirectorNilConsumer      BufferDirectorError = "erio: write buffer consumer is nil"
 	ErrBufferDirectorNilOnApprove     BufferDirectorError = "erio: write buffer approval callback is nil"
 	ErrBufferDirectorNilOnConsumed    BufferDirectorError = "erio: write buffer consumed callback is nil"
 	ErrBufferDirectorInvalidWriteSize BufferDirectorError = "erio: invalid write buffer consumed size"
@@ -167,7 +167,7 @@ func (this *BufferDirector) ConsumeWith(
 		return 0, false, ErrBufferDirectorUninitialized
 	}
 	if consumer == nil {
-		return 0, false, ErrBufferDirectorNilWrite
+		return 0, false, ErrBufferDirectorNilConsumer
 	}
 	if onConsumed == nil {
 		return 0, false, ErrBufferDirectorNilOnConsumed

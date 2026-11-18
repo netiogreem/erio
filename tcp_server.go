@@ -21,13 +21,13 @@ func (this TCPServerError) Error() string {
 }
 
 const (
-	ErrTCPServerUninitialized    TCPServerError = "erio: tcp server is uninitialized"               // Returned by [TCPServer.Start] and [TCPServer.Stop] when the server was not created with [NewTCPServer].
-	ErrTCPServerNilAcceptors     TCPServerError = "erio: tcp server acceptors is nil"               // Returned by [NewTCPServer] when acceptors is nil.
-	ErrTCPServerEmptyReactors    TCPServerError = "erio: empty tcp server reactor list"             // Returned by [NewTCPServer] when no reactor is given.
-	ErrTCPServerNilReactor       TCPServerError = "erio: tcp server reactor is nil"                 // Returned by [NewTCPServer] when a reactor is nil.
-	ErrTCPServerDuplicateReactor TCPServerError = "erio: duplicate tcp server reactor"              // Returned by [NewTCPServer] when the same reactor is given more than once.
-	ErrTCPServerStateNotStopped  TCPServerError = "erio: tcp server is not in the Not Stpped state" // Returned by [TCPServer.Start] when the server is not stopped.
-	ErrTCPServerStateNotRunning  TCPServerError = "erio: tcp server is not in the Running state"    // Returned by [TCPServer.Stop] when the server is not running.
+	ErrTCPServerUninitialized    TCPServerError = "erio: tcp server is uninitialized"            // Returned by [TCPServer.Start] and [TCPServer.Stop] when the server was not created with [NewTCPServer].
+	ErrTCPServerNilAcceptors     TCPServerError = "erio: tcp server acceptors is nil"            // Returned by [NewTCPServer] when acceptors is nil.
+	ErrTCPServerEmptyReactors    TCPServerError = "erio: empty tcp server reactor list"          // Returned by [NewTCPServer] when no reactor is given.
+	ErrTCPServerNilReactor       TCPServerError = "erio: tcp server reactor is nil"              // Returned by [NewTCPServer] when a reactor is nil.
+	ErrTCPServerDuplicateReactor TCPServerError = "erio: duplicate tcp server reactor"           // Returned by [NewTCPServer] when the same reactor is given more than once.
+	ErrTCPServerStateNotStopped  TCPServerError = "erio: tcp server is not in the Stopped state" // Returned by [TCPServer.Start] when the server is not stopped.
+	ErrTCPServerStateNotRunning  TCPServerError = "erio: tcp server is not in the Running state" // Returned by [TCPServer.Stop] when the server is not running.
 )
 
 const (

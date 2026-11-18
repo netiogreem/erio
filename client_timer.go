@@ -19,8 +19,8 @@ func (this clientTimerError) Error() string {
 }
 
 const (
-	ErrClientTimerUninitialized clientTimerError = "erio: client registry is uninitialized" // Returned by [clientTimer.Register] when the registry was not created with [newClientTimer].
-	ErrClientTimerNilHandler    clientTimerError = "erio: client registry handler is nil"   // Returned by [clientTimer.Register] when handler is nil.
+	ErrClientTimerUninitialized clientTimerError = "erio: client timer is uninitialized" // Returned by [clientTimer.Register] when the registry was not created with [newClientTimer].
+	ErrClientTimerNilHandler    clientTimerError = "erio: client timer handler is nil"   // Returned by [clientTimer.Register] when handler is nil.
 )
 
 // clientTimer tracks one expiration time per [ClientHandler] and reports

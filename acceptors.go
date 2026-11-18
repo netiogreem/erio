@@ -20,13 +20,13 @@ func (this AcceptorsError) Error() string {
 }
 
 const (
-	ErrAcceptorsEmpty            AcceptorsError = "erio: empty acceptor list"                 // Returned by [NewAcceptors] when no acceptor is given.
-	ErrAcceptorsNilAcceptor      AcceptorsError = "erio: acceptor is nil"                     // Returned by [NewAcceptors] when an acceptor is nil.
-	ErrAcceptorsDuplicate        AcceptorsError = "erio: duplicate acceptor"                  // Returned by [NewAcceptors] when the same [Acceptor] is given more than once.
-	ErrAcceptorsDuplicateAddress AcceptorsError = "erio: duplicate listen address"            // Returned by [NewAcceptors] when two acceptors have the same non-zero-port listen address.
-	ErrAcceptorsUninitialized    AcceptorsError = "erio: acceptors are uninitialized"         // Returned when the group was not created with [NewAcceptors].
-	ErrAcceptorsStateNotStop     AcceptorsError = "erio: acceptors are not in the Stop state" // Returned by [Acceptors.Start] when the group is not stopped.
-	ErrAcceptorsStateNotRun      AcceptorsError = "erio: acceptors are not in the Run state"  // Returned by [Acceptors.Stop] when the group is not running.
+	ErrAcceptorsEmpty            AcceptorsError = "erio: empty acceptor list"                    // Returned by [NewAcceptors] when no acceptor is given.
+	ErrAcceptorsNilAcceptor      AcceptorsError = "erio: acceptor are nil"                       // Returned by [NewAcceptors] when an acceptor is nil.
+	ErrAcceptorsDuplicate        AcceptorsError = "erio: duplicate acceptor"                     // Returned by [NewAcceptors] when the same [Acceptor] is given more than once.
+	ErrAcceptorsDuplicateAddress AcceptorsError = "erio: duplicate listen address"               // Returned by [NewAcceptors] when two acceptors have the same non-zero-port listen address.
+	ErrAcceptorsUninitialized    AcceptorsError = "erio: acceptors are uninitialized"            // Returned when the group was not created with [NewAcceptors].
+	ErrAcceptorsStateNotStopped  AcceptorsError = "erio: acceptors are not in the Stopped state" // Returned by [Acceptors.Start] when the group is not stopped.
+	ErrAcceptorsStateNotRunning  AcceptorsError = "erio: acceptors are not in the Running state" // Returned by [Acceptors.Stop] when the group is not running.
 )
 
 const (
@@ -108,11 +108,11 @@ func NewAcceptors(acceptors ...*Acceptor) (*Acceptors, error) {
 // Returns:
 //   - nil when all acceptors are running.
 //   - [ErrAcceptorsUninitialized] when the group was not created with [NewAcceptors].
-//   - [ErrAcceptorsStateNotStop] when the group is not stopped.
+//   - [ErrAcceptorsStateNotStopped] when the group is not stopped.
 //   - The [Acceptor.Start] error joined with any errors from stopping the acceptors started
 //     before it; the group returns to the stopped state.
 func (this *Acceptors) Start() error {
-	if err := this.beginTransition(AcceptorsStateStopped, AcceptorsStateWaitRunning, ErrAcceptorsStateNotStop); err != nil {
+	if err := this.beginTransition(AcceptorsStateStopped, AcceptorsStateWaitRunning, ErrAcceptorsStateNotStopped); err != nil {
 		return err
 	}
 
@@ -133,11 +133,11 @@ func (this *Acceptors) Start() error {
 // Returns:
 //   - nil when all acceptors are stopped.
 //   - [ErrAcceptorsUninitialized] when the group was not created with [NewAcceptors].
-//   - [ErrAcceptorsStateNotRun] when the group is not running.
+//   - [ErrAcceptorsStateNotRunning] when the group is not running.
 //   - The joined errors from [Acceptor.Stop] and [Acceptor.WaitStopped]; the group still
 //     moves to the stopped state.
 func (this *Acceptors) Stop() error {
-	if err := this.beginTransition(AcceptorsStateRunning, AcceptorsStateWaitStopped, ErrAcceptorsStateNotRun); err != nil {
+	if err := this.beginTransition(AcceptorsStateRunning, AcceptorsStateWaitStopped, ErrAcceptorsStateNotRunning); err != nil {
 		return err
 	}
 
