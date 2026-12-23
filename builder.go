@@ -3,6 +3,7 @@ package erio
 import (
 	"runtime"
 	"sync/atomic"
+	"time"
 )
 
 // TCPServerBuilderError is the error type returned by [Builder.Build].
@@ -34,25 +35,32 @@ type ReactorParam struct {
 	ErrorCallback        func(error) // Receives reactor errors not tied to a handler callback. nil drops them.
 }
 
-// Builder collects the reactor settings, listen addresses, and callbacks of a [TCPServer] and
-// creates the server with [Builder.Build].
+// Builder collects the reactor settings, listen addresses, accept error
+// backoff, and callbacks of a [TCPServer] and creates the server with
+// [Builder.Build].
 type Builder struct {
-	reactorParam        ReactorParam         // Settings for every reactor.
-	listenAddresses     []string             // "IP:port" literals, one acceptor each, in the order added.
-	acceptErrorCallback func(error)          // Receives accept and rejection errors from every acceptor. nil drops them.
-	factory             ClientHandlerFactory // Creates the handler for each accepted connection.
+	reactorParam              ReactorParam         // Settings for every reactor.
+	listenAddresses           []string             // "IP:port" literals, one acceptor each, in the order added.
+	acceptErrorCallback       func(error)          // Receives accept and rejection errors from every acceptor. nil drops them.
+	acceptErrorBackoffInitial time.Duration        // Initial backoff duration after an AcceptTCP error.
+	acceptErrorBackoffMaximum time.Duration        // Maximum backoff duration after repeated AcceptTCP errors.
+	factory                   ClientHandlerFactory // Creates the handler for each accepted connection.
 }
 
-// NewBuilder creates an empty [Builder].
+// NewBuilder creates a [Builder] with the default AcceptTCP error backoff range
+// (5ms to 1s).
 //
 // Returns:
-//   - A builder with no listen address, no factory, and zero reactor settings.
+//   - A builder with no listen address, no factory, zero reactor settings, and
+//     default AcceptTCP error backoff durations.
 func NewBuilder() *Builder {
 	return &Builder{
-		reactorParam:        ReactorParam{},
-		listenAddresses:     nil,
-		acceptErrorCallback: nil,
-		factory:             nil,
+		reactorParam:              ReactorParam{},
+		listenAddresses:           nil,
+		acceptErrorCallback:       nil,
+		acceptErrorBackoffInitial: defaultAcceptErrorBackoffInitial,
+		acceptErrorBackoffMaximum: defaultAcceptErrorBackoffMaximum,
+		factory:                   nil,
 	}
 }
 
@@ -81,10 +89,12 @@ func (this *Builder) WithListenAddress(listenAddress string) *Builder {
 	return this
 }
 
-// WithAcceptErrorCallback sets the callback that receives accept and rejection errors from every acceptor.
+// WithAcceptErrorCallback sets the callback that receives accept and rejection
+// errors from every acceptor.
 //
 // Parameters:
-//   - acceptErrorCallback replaces the callback of a previous call. nil drops the errors.
+//   - acceptErrorCallback replaces the callback of a previous call. nil drops
+//     the errors.
 //
 // Returns:
 //   - The builder, for chaining.
@@ -93,10 +103,31 @@ func (this *Builder) WithAcceptErrorCallback(acceptErrorCallback func(error)) *B
 	return this
 }
 
-// WithClientHandlerFactory sets the factory that creates a handler for each accepted connection.
+// WithAcceptErrorBackoff sets the exponential backoff range applied after
+// repeated AcceptTCP errors on every acceptor.
 //
 // Parameters:
-//   - factory replaces the factory of a previous call. Must not be nil at [Builder.Build].
+//   - initialDuration is the initial wait duration after an AcceptTCP error.
+//     Replaces the value of a previous call and is validated at
+//     [Builder.Build].
+//   - maximumDuration is the upper bound on the wait duration after repeated
+//     AcceptTCP errors. Replaces the value of a previous call and is validated
+//     at [Builder.Build].
+//
+// Returns:
+//   - The builder, for chaining.
+func (this *Builder) WithAcceptErrorBackoff(initialDuration time.Duration, maximumDuration time.Duration) *Builder {
+	this.acceptErrorBackoffInitial = initialDuration
+	this.acceptErrorBackoffMaximum = maximumDuration
+	return this
+}
+
+// WithClientHandlerFactory sets the factory that creates a handler for each
+// accepted connection.
+//
+// Parameters:
+//   - factory replaces the factory of a previous call. Must not be nil at
+//     [Builder.Build].
 //
 // Returns:
 //   - The builder, for chaining.
@@ -105,22 +136,35 @@ func (this *Builder) WithClientHandlerFactory(factory ClientHandlerFactory) *Bui
 	return this
 }
 
-// Build creates the reactors and acceptors from the collected settings and returns a [TCPServer] that owns them.
+// Build creates the reactors and acceptors from the collected settings and
+// returns a [TCPServer] that owns them.
 //
 // Returns:
 //   - The server and nil when every setting is valid.
-//   - [ErrBuilderInvalidEventBatchSize], [ErrBuilderInvalidRegisterCommandQuota],
-//     [ErrBuilderInvalidCommandReserveSize], or [ErrBuilderInvalidReadBufferSize] when the matching
-//     [ReactorParam] field is 0.
-//   - [ErrAcceptorInvalidAddress] when a listen address is not an "IP:port" literal.
+//   - [ErrBuilderInvalidEventBatchSize],
+//     [ErrBuilderInvalidRegisterCommandQuota],
+//     [ErrBuilderInvalidCommandReserveSize], or
+//     [ErrBuilderInvalidReadBufferSize] when the matching [ReactorParam] field
+//     is 0.
+//   - [ErrAcceptorInvalidAddress] when a listen address is not an "IP:port"
+//     literal.
 //   - [ErrAcceptorNilFactory] when no factory was set.
+//   - [ErrAcceptorInvalidErrorBackoffInitial] when the initial accept error
+//     backoff duration is less than or equal to zero.
+//   - [ErrAcceptorInvalidErrorBackoffMaximum] when the maximum accept error
+//     backoff duration is less than or equal to zero.
+//   - [ErrAcceptorErrorBackoffInitialExceedsMaximum] when the initial accept
+//     error backoff duration is greater than the maximum duration.
 //   - [ErrAcceptorsEmpty] when no listen address was added.
-//   - [ErrAcceptorsDuplicateAddress] when two listen addresses with a non-zero port are equal.
+//   - [ErrAcceptorsDuplicateAddress] when two listen addresses with a non-zero
+//     port are equal.
 //   - The [NewTCPServer] error.
 //
 // Notes:
-//   - Accepted connections are registered with the reactors in round-robin order.
-//   - The other [ReactorParam] limits are checked when the server starts the reactors, not here.
+//   - Accepted connections are registered with the reactors in round-robin
+//     order.
+//   - The other [ReactorParam] limits are checked when the server starts the
+//     reactors, not here.
 func (this *Builder) Build() (server *TCPServer, err error) {
 	param, err := this.validateParam()
 	if err != nil {
@@ -199,21 +243,27 @@ func (this *Builder) buildReactors(param ReactorParam) []*TCPReactor {
 	return reactors
 }
 
-// buildAcceptors calls [NewAcceptor] for each element of listenAddresses and passes the result to [NewAcceptors].
+// buildAcceptors calls [NewAcceptorWithErrorBackoff] for each element of
+// listenAddresses and passes the result to [NewAcceptors].
 //
 // Parameters:
-//   - reactors are the reactors from [Builder.buildReactors]. Must not be empty.
+//   - reactors are the reactors from [Builder.buildReactors]. Must not be
+//     empty.
 //
 // Returns:
 //   - The [Acceptors] and nil.
-//   - The NewAcceptor error for the first address that fails.
-//   - The NewAcceptors error, including [ErrAcceptorsEmpty] when listenAddresses is empty.
+//   - The [NewAcceptorWithErrorBackoff] error for the first address that fails.
+//   - The [NewAcceptors] error, including [ErrAcceptorsEmpty] when
+//     listenAddresses is empty.
 //
 // Notes:
 //   - Every acceptor gets the same acceptedCallback, which computes
-//     index := (nextReactor.Add(1) - 1) % uint32(len(reactors)) on one shared atomic.Uint32 and calls
-//     reactors[index].RegisterHandler(handler). This is the round-robin distribution.
-//   - factory and acceptErrorCallback are passed to NewAcceptor as given to the builder.
+//     index := (nextReactor.Add(1) - 1) % uint32(len(reactors)) on one shared
+//     atomic.Uint32 and calls reactors[index].RegisterHandler(handler). This is
+//     the round-robin distribution.
+//   - factory, acceptErrorCallback, acceptErrorBackoffInitial, and
+//     acceptErrorBackoffMaximum are passed to [NewAcceptorWithErrorBackoff] as
+//     configured on the builder.
 func (this *Builder) buildAcceptors(reactors []*TCPReactor) (*Acceptors, error) {
 	nextReactor := atomic.Uint32{}
 	nextReactor.Store(0)
@@ -224,7 +274,14 @@ func (this *Builder) buildAcceptors(reactors []*TCPReactor) (*Acceptors, error) 
 
 	acceptors := make([]*Acceptor, 0, len(this.listenAddresses))
 	for _, address := range this.listenAddresses {
-		acceptor, err := NewAcceptor(address, this.factory, acceptedCallback, this.acceptErrorCallback)
+		acceptor, err := NewAcceptorWithErrorBackoff(
+			address,
+			this.factory,
+			acceptedCallback,
+			this.acceptErrorCallback,
+			this.acceptErrorBackoffInitial,
+			this.acceptErrorBackoffMaximum,
+		)
 		if err != nil {
 			return nil, err
 		}

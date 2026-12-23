@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/netiogreem/erio/internal"
 )
@@ -26,15 +27,23 @@ func (this AcceptorError) Error() string {
 }
 
 const (
-	ErrAcceptorInvalidAddress      AcceptorError = "erio: invalid acceptor listen address"               // Returned by [NewAcceptor], wrapped with the parse error, when listenAddress is not a valid "host:port".
-	ErrAcceptorUninitialized       AcceptorError = "erio: acceptor is uninitialized"                     // Returned when the acceptor was not created with [NewAcceptor].
-	ErrAcceptorNilFactory          AcceptorError = "erio: acceptor factory is nil"                       // Returned by [NewAcceptor] when factory is nil.
-	ErrAcceptorNilAcceptedCallback AcceptorError = "erio: acceptor accepted callback is nil"             // Reported to errorCallback for every accepted connection when acceptedCallback is nil.
-	ErrAcceptorInvalidHandler      AcceptorError = "erio: acceptor factory returned a typed nil handler" // Reported to errorCallback when factory returns a nil pointer wrapped in a non-nil interface.
-	ErrAcceptorStateNotRunning     AcceptorError = "erio: acceptor is not in the Running state"          // Returned by [Acceptor.Stop] when the acceptor is not running.
-	ErrAcceptorStateNotWaitRunning AcceptorError = "erio: acceptor is not in the WaitRunning state"      // Reported to errorCallback when the accept goroutine finds the acceptor in an unexpected state.
-	ErrAcceptorStateNotStopped     AcceptorError = "erio: acceptor is not in the Stopped state"          // Returned by [Acceptor.Start] when the acceptor is already started.
-	ErrAcceptorStateNotWaitStopped AcceptorError = "erio: acceptor is not in the WaitStopped state"      // Returned by [Acceptor.WaitStopped] when [Acceptor.Stop] has not been called.
+	ErrAcceptorInvalidAddress                    AcceptorError = "erio: invalid acceptor listen address"                                  // Returned by [NewAcceptor] or [NewAcceptorWithErrorBackoff], wrapped with the parse error, when listenAddress is not a valid "host:port".
+	ErrAcceptorUninitialized                     AcceptorError = "erio: acceptor is uninitialized"                                        // Returned when the acceptor was not created with [NewAcceptor] or [NewAcceptorWithErrorBackoff].
+	ErrAcceptorNilFactory                        AcceptorError = "erio: acceptor factory is nil"                                          // Returned by [NewAcceptor] or [NewAcceptorWithErrorBackoff] when factory is nil.
+	ErrAcceptorNilAcceptedCallback               AcceptorError = "erio: acceptor accepted callback is nil"                                // Reported to errorCallback for every accepted connection when acceptedCallback is nil.
+	ErrAcceptorInvalidHandler                    AcceptorError = "erio: acceptor factory returned a typed nil handler"                    // Reported to errorCallback when factory returns a nil pointer wrapped in a non-nil interface.
+	ErrAcceptorStateNotRunning                   AcceptorError = "erio: acceptor is not in the Running state"                             // Returned by [Acceptor.Stop] when the acceptor is not running.
+	ErrAcceptorStateNotWaitRunning               AcceptorError = "erio: acceptor is not in the WaitRunning state"                         // Reported to errorCallback when the accept goroutine finds the acceptor in an unexpected state.
+	ErrAcceptorStateNotStopped                   AcceptorError = "erio: acceptor is not in the Stopped state"                             // Returned by [Acceptor.Start] when the acceptor is already started.
+	ErrAcceptorStateNotWaitStopped               AcceptorError = "erio: acceptor is not in the WaitStopped state"                         // Returned by [Acceptor.WaitStopped] when [Acceptor.Stop] has not been called.
+	ErrAcceptorInvalidErrorBackoffInitial        AcceptorError = "erio: acceptor error backoff initial duration must be positive"         // Returned by [NewAcceptorWithErrorBackoff] when initialDuration is less than or equal to zero.
+	ErrAcceptorInvalidErrorBackoffMaximum        AcceptorError = "erio: acceptor error backoff maximum duration must be positive"         // Returned by [NewAcceptorWithErrorBackoff] when maximumDuration is less than or equal to zero.
+	ErrAcceptorErrorBackoffInitialExceedsMaximum AcceptorError = "erio: acceptor error backoff initial duration exceeds maximum duration" // Returned by [NewAcceptorWithErrorBackoff] when initialDuration is greater than maximumDuration.
+)
+
+const (
+	defaultAcceptErrorBackoffInitial time.Duration = 5 * time.Millisecond // Default initial backoff duration after an AcceptTCP error.
+	defaultAcceptErrorBackoffMaximum time.Duration = time.Second          // Default maximum backoff duration after repeated AcceptTCP errors.
 )
 
 const (
@@ -48,39 +57,105 @@ const (
 // [ClientHandler] created by a [ClientHandlerFactory].
 //
 // Notes:
-//   - Lifecycle is [Acceptor.Start] -> [Acceptor.Stop] -> [Acceptor.WaitStopped], and the
-//     acceptor can be started again after WaitStopped.
-//   - Connections are accepted on a dedicated goroutine; factory and callbacks run on that goroutine.
+//   - Lifecycle is [Acceptor.Start] -> [Acceptor.Stop] ->
+//     [Acceptor.WaitStopped], and the acceptor can be started again after
+//     WaitStopped.
+//   - Connections are accepted on a dedicated goroutine; factory and callbacks
+//     run on that goroutine.
+//   - Repeated AcceptTCP errors trigger an exponential backoff wait that resets
+//     on the next successful accept and wakes immediately on [Acceptor.Stop].
 //   - Methods are safe to call from multiple goroutines.
 type Acceptor struct {
 	listener            *net.TCPListener               // Open listener while running, nil before the first Start.
-	listenAddrPortParam netip.AddrPort                 // Address given to NewAcceptor; port may be 0.
+	listenAddrPortParam netip.AddrPort                 // Address given to NewAcceptor or NewAcceptorWithErrorBackoff; port may be 0.
 	listenAddrPort      atomic.Pointer[netip.AddrPort] // Address actually bound, updated at Start so ListenAddrPort is lock-free.
 	factory             ClientHandlerFactory           // Creates a handler for each accepted connection.
 	acceptedCallback    func(ClientHandler) error      // Receives each created handler. nil rejects every connection.
 	errorCallback       func(error)                    // Receives accept and rejection errors. nil drops them.
+	backoffWaiter       *internal.BackoffWaiter        // Controls exponential backoff waiting after AcceptTCP errors.
 	state               *internal.StateGuard           // Current lifecycle state; nil for a zero-value Acceptor.
 	started             *internal.Signal               // Signaled when the accept goroutine is running.
 	stopped             *internal.Signal               // Signaled when the accept goroutine has exited.
 }
 
-// NewAcceptor creates an [Acceptor] for listenAddress. Listening starts at [Acceptor.Start].
+// NewAcceptor creates an [Acceptor] for listenAddress with the default
+// AcceptTCP error backoff range (5ms to 1s). Listening starts at
+// [Acceptor.Start].
 //
 // Parameters:
-//   - listenAddress is an "IP:port" literal; host names are rejected. Port 0 picks a free port at [Acceptor.Start].
-//   - factory creates the handler for each accepted connection and must not be nil.
-//   - acceptedCallback receives each created handler, typically to register it with a reactor. Its error
-//     rejects the connection. nil rejects every connection with [ErrAcceptorNilAcceptedCallback].
-//   - errorCallback receives accept errors and rejection reasons. nil drops them.
+//   - listenAddress is an "IP:port" literal; host names are rejected. Port 0
+//     picks a free port at [Acceptor.Start].
+//   - factory creates the handler for each accepted connection and must not be
+//     nil.
+//   - acceptedCallback receives each created handler, typically to register it
+//     with a reactor. Its error rejects the connection. nil rejects every
+//     connection with [ErrAcceptorNilAcceptedCallback].
+//   - errorCallback receives accept errors and rejection reasons. nil drops
+//     them.
 //
 // Returns:
 //   - The stopped acceptor and nil.
-//   - [ErrAcceptorInvalidAddress] wrapped with the parse error when listenAddress is not an "IP:port" literal.
+//   - [ErrAcceptorInvalidAddress] wrapped with the parse error when
+//     listenAddress is not an "IP:port" literal.
 //   - [ErrAcceptorNilFactory] when factory is nil.
 //
+// Notes:
+//   - Delegates to [NewAcceptorWithErrorBackoff] with the default backoff
+//     durations.
+//
 // Caution:
-//   - When factory returns an error or a nil handler, the acceptor closes fd. factory must not close it.
+//   - When factory returns an error or a nil handler, the acceptor closes fd.
+//     factory must not close it.
 func NewAcceptor(listenAddress string, factory ClientHandlerFactory, acceptedCallback func(ClientHandler) error, errorCallback func(error)) (*Acceptor, error) {
+	return NewAcceptorWithErrorBackoff(
+		listenAddress,
+		factory,
+		acceptedCallback,
+		errorCallback,
+		defaultAcceptErrorBackoffInitial,
+		defaultAcceptErrorBackoffMaximum,
+	)
+}
+
+// NewAcceptorWithErrorBackoff creates an [Acceptor] for listenAddress with the
+// given exponential backoff range for AcceptTCP errors. Listening starts at
+// [Acceptor.Start].
+//
+// Parameters:
+//   - listenAddress is an "IP:port" literal; host names are rejected. Port 0
+//     picks a free port at [Acceptor.Start].
+//   - factory creates the handler for each accepted connection and must not be
+//     nil.
+//   - acceptedCallback receives each created handler, typically to register it
+//     with a reactor. Its error rejects the connection. nil rejects every
+//     connection with [ErrAcceptorNilAcceptedCallback].
+//   - errorCallback receives accept errors and rejection reasons. nil drops
+//     them.
+//   - initialDuration is the initial wait duration after an AcceptTCP error.
+//     Must be positive and less than or equal to maximumDuration.
+//   - maximumDuration is the upper bound on the wait duration after repeated
+//     AcceptTCP errors. Must be positive.
+//
+// Returns:
+//   - The stopped acceptor and nil.
+//   - [ErrAcceptorInvalidAddress] wrapped with the parse error when
+//     listenAddress is not an "IP:port" literal.
+//   - [ErrAcceptorNilFactory] when factory is nil.
+//   - [ErrAcceptorInvalidErrorBackoffInitial] when initialDuration is less than
+//     or equal to zero.
+//   - [ErrAcceptorInvalidErrorBackoffMaximum] when maximumDuration is less than
+//     or equal to zero.
+//   - [ErrAcceptorErrorBackoffInitialExceedsMaximum] when initialDuration is
+//     greater than maximumDuration.
+//
+// Notes:
+//   - Setting initialDuration equal to maximumDuration applies a fixed wait
+//     duration after each AcceptTCP error.
+//
+// Caution:
+//   - When factory returns an error or a nil handler, the acceptor closes fd.
+//     factory must not close it.
+func NewAcceptorWithErrorBackoff(listenAddress string, factory ClientHandlerFactory, acceptedCallback func(ClientHandler) error, errorCallback func(error), initialDuration time.Duration, maximumDuration time.Duration) (*Acceptor, error) {
 	listenAddrPort, err := netip.ParseAddrPort(listenAddress)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrAcceptorInvalidAddress, err)
@@ -90,6 +165,20 @@ func NewAcceptor(listenAddress string, factory ClientHandlerFactory, acceptedCal
 		return nil, ErrAcceptorNilFactory
 	}
 
+	backoffWaiter, backoffError := internal.NewBackoffWaiter(initialDuration, maximumDuration)
+	if backoffError != nil {
+		switch {
+		case errors.Is(backoffError, internal.ErrBackoffWaiterInvalidInitial):
+			return nil, ErrAcceptorInvalidErrorBackoffInitial
+		case errors.Is(backoffError, internal.ErrBackoffWaiterInvalidMaximum):
+			return nil, ErrAcceptorInvalidErrorBackoffMaximum
+		case errors.Is(backoffError, internal.ErrBackoffWaiterInitialExceedsMaximum):
+			return nil, ErrAcceptorErrorBackoffInitialExceedsMaximum
+		default:
+			return nil, backoffError
+		}
+	}
+
 	acceptor := &Acceptor{
 		listener:            nil,
 		listenAddrPortParam: listenAddrPort,
@@ -97,6 +186,7 @@ func NewAcceptor(listenAddress string, factory ClientHandlerFactory, acceptedCal
 		factory:             factory,
 		acceptedCallback:    acceptedCallback,
 		errorCallback:       errorCallback,
+		backoffWaiter:       backoffWaiter,
 		state:               internal.NewStateGuard(AcceptorStateStopped),
 		started:             internal.NewSignal(),
 		stopped:             internal.NewSignal(),
@@ -110,13 +200,18 @@ func NewAcceptor(listenAddress string, factory ClientHandlerFactory, acceptedCal
 //
 // Returns:
 //   - nil when the acceptor is running.
-//   - [ErrAcceptorUninitialized] when the acceptor was not created with [NewAcceptor].
-//   - [ErrAcceptorStateNotStopped] when the acceptor is not in the stopped state.
-//   - The error from [net.ListenTCP] when binding fails; the acceptor stays stopped.
+//   - [ErrAcceptorUninitialized] when the acceptor was not created with
+//     [NewAcceptor] or [NewAcceptorWithErrorBackoff].
+//   - [ErrAcceptorStateNotStopped] when the acceptor is not in the stopped
+//     state.
+//   - The error from [net.ListenTCP] when binding fails; the acceptor stays
+//     stopped.
 //
 // Notes:
-//   - Blocks until the accept goroutine is running, so [Acceptor.ListenAddrPort] returns
-//     the bound address as soon as Start returns.
+//   - Blocks until the accept goroutine is running, so
+//     [Acceptor.ListenAddrPort] returns the bound address as soon as Start
+//     returns.
+//   - Resets the AcceptTCP error backoff state for each new start session.
 func (this *Acceptor) Start() error {
 	if this.state == nil {
 		return ErrAcceptorUninitialized
@@ -129,6 +224,7 @@ func (this *Acceptor) Start() error {
 
 		this.started = internal.NewSignal()
 		this.stopped = internal.NewSignal()
+		this.backoffWaiter.Prepare()
 
 		if this.listener != nil {
 			this.listener.Close()
@@ -154,16 +250,21 @@ func (this *Acceptor) Start() error {
 	return nil
 }
 
-// run is the accept loop goroutine. It sets state to [AcceptorStateRunning], calls started.Signal(), and
-// loops on listener.AcceptTCP() until [Acceptor.Stop] closes listener.
+// run is the accept loop goroutine. It sets state to [AcceptorStateRunning],
+// calls started.Signal(), and loops on listener.AcceptTCP() until
+// [Acceptor.Stop] closes listener or interrupts a backoff wait.
 //
 // Notes:
 //   - Started as "go this.run()" by [Acceptor.Start].
-//   - When state is not [AcceptorStateWaitRunning] on entry, [ErrAcceptorStateNotWaitRunning] is passed to
-//     [Acceptor.reportError] and run returns without calling started.Signal or stopped.Signal.
-//   - When AcceptTCP returns an error for which errors.Is(err, [net.ErrClosed]) is true, run returns.
-//     Any other AcceptTCP error is passed to reportError and the loop continues.
-//   - Each accepted *net.TCPConn is passed to [Acceptor.acceptedConnection] on this goroutine.
+//   - When state is not [AcceptorStateWaitRunning] on entry,
+//     [ErrAcceptorStateNotWaitRunning] is passed to [Acceptor.reportError] and
+//     run returns without calling started.Signal or stopped.Signal.
+//   - When AcceptTCP returns an error for which errors.Is(err, [net.ErrClosed])
+//     is true, run returns immediately. Any other AcceptTCP error is passed to
+//     reportError and followed by backoffWaiter.Wait(); run returns if the wait
+//     is interrupted by [Acceptor.Stop], or continues otherwise.
+//   - On a successful AcceptTCP, backoffWaiter.Reset() runs before passing the
+//     *net.TCPConn to [Acceptor.acceptedConnection] on this goroutine.
 //   - stopped.Signal() runs on return through defer.
 func (this *Acceptor) run() {
 	if err := this.state.Access(func(state *internal.StateGuardType) error {
@@ -189,11 +290,15 @@ func (this *Acceptor) run() {
 		}
 
 		if err != nil {
-
 			this.reportError(err)
+			if this.backoffWaiter.Wait() {
+				return
+			}
+
 			continue
 		}
 
+		this.backoffWaiter.Reset()
 		this.acceptedConnection(netTCPConn, listenAddrPort)
 	}
 }
@@ -202,13 +307,17 @@ func (this *Acceptor) run() {
 //
 // Returns:
 //   - nil when the listener was closed.
-//   - [ErrAcceptorUninitialized] when the acceptor was not created with [NewAcceptor].
+//   - [ErrAcceptorUninitialized] when the acceptor was not created with
+//     [NewAcceptor] or [NewAcceptorWithErrorBackoff].
 //   - [ErrAcceptorStateNotRunning] when the acceptor is not running.
-//   - The error from closing the listener; the state still moves to WaitStopped.
+//   - The error from closing the listener; the state still moves to
+//     WaitStopped.
 //
 // Notes:
-//   - Returns without waiting for the accept goroutine. Call [Acceptor.WaitStopped] to wait
-//     and return to the stopped state.
+//   - Interrupts any in-progress AcceptTCP error backoff wait before closing
+//     the listener so the accept goroutine exits promptly.
+//   - Returns without waiting for the accept goroutine. Call
+//     [Acceptor.WaitStopped] to wait and return to the stopped state.
 func (this *Acceptor) Stop() error {
 	if this.state == nil {
 		return ErrAcceptorUninitialized
@@ -219,19 +328,23 @@ func (this *Acceptor) Stop() error {
 			return ErrAcceptorStateNotRunning
 		}
 
+		this.backoffWaiter.Interrupt()
 		err := this.listener.Close()
 		*state = AcceptorStateWaitStopped
 		return err
 	})
 }
 
-// WaitStopped blocks until the accept goroutine has exited after [Acceptor.Stop], then
-// moves the acceptor to the stopped state so it can be started again.
+// WaitStopped blocks until the accept goroutine has exited after
+// [Acceptor.Stop], then moves the acceptor to the stopped state so it can be
+// started again.
 //
 // Returns:
 //   - nil when the acceptor is stopped.
-//   - [ErrAcceptorUninitialized] when the acceptor was not created with [NewAcceptor].
-//   - [ErrAcceptorStateNotWaitStopped] when [Acceptor.Stop] has not been called, or WaitStopped already returned.
+//   - [ErrAcceptorUninitialized] when the acceptor was not created with
+//     [NewAcceptor] or [NewAcceptorWithErrorBackoff].
+//   - [ErrAcceptorStateNotWaitStopped] when [Acceptor.Stop] has not been
+//     called, or WaitStopped already returned.
 func (this *Acceptor) WaitStopped() error {
 	if this.state == nil {
 		return ErrAcceptorUninitialized
@@ -256,8 +369,10 @@ func (this *Acceptor) WaitStopped() error {
 // ListenAddrPort returns the listen address.
 //
 // Returns:
-//   - Before the first [Acceptor.Start], the address passed to [NewAcceptor].
-//   - After a successful Start, the address actually bound, with port 0 replaced by the assigned port.
+//   - Before the first [Acceptor.Start], the address passed to [NewAcceptor] or
+//     [NewAcceptorWithErrorBackoff].
+//   - After a successful Start, the address actually bound, with port 0
+//     replaced by the assigned port.
 //   - A zero [netip.AddrPort] for a zero-value Acceptor.
 //
 // Notes:

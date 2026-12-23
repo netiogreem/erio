@@ -2,6 +2,35 @@
 
 Epoll Reactor-based TCP I/O framework [[Korean](README.ko.md)]
 
+
+## Background
+
+### Problems with the Idiomatic Go Network Model
+
+Go's idiomatic network handling model works well for short-lived requests. However, workloads that require persistent sessions, per-session timers, and external pushes together are a different matter.
+
+In Go's idiomatic network handling model, maintaining such sessions requires additional synchronization. In this case, design and implementation complexity does not disappear, but increases further.
+
+In both implementation and production, enforcing concurrency rules through structure matters more than whether the code looks idiomatic. **Adhering to idiomatic conventions does not justify crashes or non-reproducible bugs.**
+
+### Excluding Go Idioms That Do Not Follow Conventional Software Development Principles
+
+Go's idiomatic practices—such as single-letter variable names, reliance on zero values without constructors, implicit contracts, and scattered combinations of channels and flags—would be strongly criticized in other language ecosystems or ordinary projects for undermining maintainability and breaking invariants if pushed as default conventions.
+
+erio is written to prioritize **architectural invariants, concurrency safety, analyzability, and readability for maintenance** over conventional Go idioms. In particular, this codebase was developed to maintain structural consistency and limit defects in a development workflow where both humans and multiple AI sessions implement, review, and debug from partial code excerpts.
+
+* **Using contract-fixed synchronization primitives instead of channels, sync.WaitGroup, and bool state flags**
+  * Combining channels, sync.WaitGroup, and bool flags looks concise on the surface, but widens hidden failure paths such as combinatorial state explosion as flags grow, TOCTOU races, panics from sending to or double-closing closed channels, goroutine leaks, and Add/Wait races.
+  * erio restricts lifecycle state transitions and synchronization to verified single-purpose primitives in the internal package (StateGuard, Holder, Signal, SignalVal), reducing possible interleavings and enforcing concurrency invariants through the code structure itself.
+* **Excluding single-letter or abbreviated variable names and using explicit expressions (this receiver, == false, explicit integer widths)**
+  * Short variable names and implicit negations (!) save keystrokes while writing, but increase the cost of context recovery and the risk of confusing variables during reviews, debugging, and edits based on partial file excerpts.
+  * Using full, role-revealing identifiers (such as listenAddrPort, registerCommandQuota, and abortiveCloseTimeout), a consistent receiver name (this), explicit negative comparisons (== false), explicit-width integer types (uint32, int32, uint64), and compile-time interface assertions makes the intent of each line immediately clear without jumping back to declarations and improves search and partial-edit accuracy.
+* **OOP-based unidirectional control and misuse prevention instead of implicit idioms**
+  * Rather than relying on zero values or implicit initialization, erio applies explicit constructors, private state encapsulation, the Single Responsibility Principle (SRP), and unidirectional control flow to catch misuse early and keep the impact of changes localized.
+* **Quality consistency in multi-session AI collaboration**
+  * When multiple AI sessions divide implementation and independent review, leaving conventions to language idioms causes the structure to fragment rapidly according to each model's habits.
+  * Strict naming and synchronization constraints introduce slight friction during initial code generation, but the practical benefits—lower concurrency complexity, faster context recovery on partial reads, and objective review criteria—far outweigh that cost.
+
 ## Introduction
 
 erio is a framework designed for the **invariance of session connection state** and the **serialized processing of session events**, guaranteeing that each session is always processed on the same goroutine.
@@ -18,7 +47,7 @@ erio is a good fit for the following use cases:
 
 - **Linux**: Uses epoll and eventfd.
 - **Go 1.25.0 or later**: The version currently specified in go.mod.
-- **External dependency**: None. Only the standard library is used.
+- **External dependency**: golang.org/x/sys (used for cache-line padding in internal.Holder).
 
 ## Key Features
 
@@ -26,6 +55,8 @@ erio is a good fit for the following use cases:
   * Connection, receive, read close (peer half-close), write/write-completion, multi-timer, user events, wake, and close events are processed serially on the same Reactor goroutine, so event callbacks of the same session never run concurrently.
 * **Multiple listen addresses and connection distribution**
   * You can register multiple addresses and ports, and assign accepted connections to multiple Reactors in round-robin order.
+* **Accept error exponential backoff**
+  * Repeated AcceptTCP errors wait with exponential backoff (default 5ms to 1s, configurable via Builder.WithAcceptErrorBackoff) to prevent busy-loop retries, reset on the next successful accept, and wake immediately on Stop.
 * **Multi-session handling without per-connection goroutines**
   * Instead of using send/receive goroutines per connection, each Reactor receives events through epoll, identifies the ClientHandler of the connection where the event occurred, and processes it.
 * **Write completion timing**
@@ -335,6 +366,10 @@ func (this *MyHandler) OnWake(context *erio.HandlerContext) {
 * WithAcceptErrorCallback
   * Sets the callback for errors that occur while accepting connections, creating Handlers, or requesting Reactor registration.
   * The callback is invoked in each Acceptor's accept loop goroutine.
+* WithAcceptErrorBackoff(initialDuration time.Duration, maximumDuration time.Duration)
+  * Sets the exponential backoff range applied after repeated AcceptTCP errors on every Acceptor (default 5ms to 1s).
+  * Both durations must be positive and initialDuration must not exceed maximumDuration; setting them equal applies a fixed wait duration.
+  * The backoff resets after a successful accept and wakes immediately when Stop is called. Validation runs at Build.
 * WithClientHandlerFactory
   * Registers a Factory function that returns an implementation of the ClientHandler interface.
     * Factory function signature: func(fd FileDescriptor, listenAddress netip.AddrPort) (ClientHandler, error)
@@ -351,7 +386,7 @@ type ReactorParam struct {
 	ErrorCallback        func(error) // Reactor error callback
 }
 
-// Creates a Builder with an empty configuration.
+// Creates a Builder with default AcceptTCP error backoff (5ms to 1s).
 func NewBuilder() *Builder
 
 // Sets the number of Reactors, the per-Reactor event batch size, command queue capacity, and read buffer size, and the error callback.
@@ -362,6 +397,9 @@ func (this *Builder) WithListenAddress(listenAddress string) *Builder
 
 // Sets the error callback for accepting connections, creating Handlers, and requesting Reactor registration.
 func (this *Builder) WithAcceptErrorCallback(acceptErrorCallback func(error)) *Builder
+
+// Sets the exponential backoff range applied after repeated AcceptTCP errors on every acceptor (default 5ms to 1s).
+func (this *Builder) WithAcceptErrorBackoff(initialDuration time.Duration, maximumDuration time.Duration) *Builder
 
 // Sets the Factory that creates a ClientHandler for each accepted connection.
 func (this *Builder) WithClientHandlerFactory(factory ClientHandlerFactory) *Builder

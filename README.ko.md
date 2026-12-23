@@ -4,11 +4,34 @@ Epoll Reactor-based TCP I/O framework [[English](README.md)]
 
 ## 배경
 
+
+
+### Go 관용적 네트워크 처리 모델의 문제
+
 Go의 관용적 네트워크 처리 모델은 단기 요청을 처리하는 데에는 적합합니다. 반면 세션 유지와 세션별 타이머, 외부 푸시가 함께 필요한 문제는 그 경우와는 다릅니다.
 
-Go의 관용적 네트워크 처리 모델에서는 위와 같은 세션 유지는 추가적인 동기화를 필요로 하게 됩니다. 이 경우 설계와 구현 복잡도가 사라지는게 아니라 더 증가하게 됩니다.
+Go의 관용적 네트워크 처리 모델에서는 위와 같은 세션 유지는 추가적인 동기화를 필요로 하게 됩니다. 이 경우 설계와 구현 복잡도가 사라지는 것이 아니라 더 증가하게 됩니다.
 
-코드가 Go다운지보다 동시성 규칙이 구조로 강제되는지가 구현 및 운영에서 더 중요합니다. 크래시가 간헐적으로 발생하거나 재현되지 않는 버그는 관용을 지켰다고 해서 면제되지는 않습니다.
+코드가 Go다운지보다 동시성 규칙이 구조로 강제되는지가 구현 및 운영에서 더 중요합니다. **크래시가  발생하거나 재현되지 않는 버그는 관용을 지켰다고 해서 면제되지는 않습니다.**
+
+### 관례적 소프트웨어 개발 원칙들을 지키지 않는 Go관용 요소 배제
+
+Go의 관용적 요소들은 다른 언어 생태계나 일반 프로젝트에서 1글자 변수명, 생성자 없는 제로값 의존, 암묵적 계약, 흩어진 채널, 플래그 조합을 기본 관습으로 밀었다면 유지보수성과 불변식 훼손을 이유로 강하게 비판받았을 요소들입니다.
+
+erio는 일반적인 Go 관용 표현보다 **아키텍처 불변식, 동시성 안전성, 분석, 유지보수 가독성**을 우선해 작성했습니다. 특히 사람뿐 아니라 여러 AI 세션이 코드를 부분 발췌해 구현, 검수, 디버깅하는 개발 환경에서 구조적 일관성과 결함 억제를 목표로 개발되었습니다.
+
+* **채널, sync.WaitGroup, 상태 bool 플래그 대신 계약이 고정된 동기화 프리미티브 사용**
+  * 채널, sync.WaitGroup, bool 플래그 조합은 표면 문법은 짧지만, 플래그 증가에 따른 상태 공간 폭증, TOCTOU 경합, 닫힌 채널 송신, 중복 닫힘 패닉, 고루틴 누수, Add/Wait 경합처럼 숨은 오류 경로를 넓힙니다.
+  * erio는 생명주기 상태 전이와 동기화를 internal 패키지의 검증된 단일 프리미티브(StateGuard, Holder, Signal, SignalVal)로 제한해 발생 가능한 인터리빙 경우의 수를 줄이고 동시성 불변식을 코드 구조 자체로 보장합니다.
+* **1글자, 축약 변수명 배제와 명시적 표현(this 리시버, == false, 명시적 정수형)**
+  * 짧은 변수명이나 암묵적 부정 조건(!)은 작성 시 타수를 줄여 주지만, 파일 일부만 발췌해 읽는 리뷰, 디버깅, 수정 단계에서 문맥 복원 비용과 변수 혼동 위험을 키웁니다.
+  * 역할이 드러나는 완전한 식별자(listenAddrPort, registerCommandQuota, abortiveCloseTimeout 등), 일관된 리시버 이름(this), 명시적 부정 비교(== false), 명시적 크기 정수형(uint32, int32, uint64), 컴파일 타임 인터페이스 검증 선언을 사용해 선언부를 오가지 않고도 각 행의 의도를 즉시 파악하고 검색, 부분 수정의 정확도를 높였습니다.
+* **암묵적 관용 대신 OOP 기반 단방향 제어와 오용 방지**
+  * 제로값 의존이나 암묵적 초기화 대신 명시적 생성자, 비공개 상태 캡슐화, 단일 책임(SRP), 단방향 제어 흐름을 적용해 잘못된 사용을 조기에 차단하고 변경 영향 범위를 국소화합니다.
+* **다중 AI 협업 환경에서의 품질 일관성**
+  * 여러 AI 세션이 구현과 독립 검수를 나누어 수행할 때 언어 관용에 맡기면 모델별 습관에 따라 구조가 빠르게 파편화됩니다.
+  * 엄격한 네이밍과 동기화 제약은 1차 코드 생성 시 약간의 마찰을 만들지만, 동시성 복잡도 축소, 부분 열람 시 문맥 복원 속도 향상, 검수 기준 객관화라는 실질적 이점이 그 비용을 크게 상회합니다.
+
 
 ## 소개
 
@@ -26,7 +49,7 @@ erio는 다음과 같은 경우에 적합합니다.
 
 - **Linux**: epoll과 eventfd를 사용합니다.
 - **Go 1.25.0 이상**: 현재 go.mod에 지정된 버전입니다.
-- **외부 의존성**: 없습니다. 표준 라이브러리만 사용합니다.
+- **외부 의존성**: golang.org/x/sys (internal.Holder의 캐시 라인 패딩에 사용합니다).
 
 ## 주요 특징
 
@@ -34,12 +57,14 @@ erio는 다음과 같은 경우에 적합합니다.
   * 연결, 수신, 수신 종료(상대방 half-close), 송신/송신 완료, 멀티 타이머, 사용자 이벤트, Wake, 종료 이벤트를 동일한 Reactor 고루틴에서 직렬로 처리하며, 같은 세션의 이벤트 콜백이 동시에 실행되지 않습니다.
 * **여러 리스닝 주소와 연결 분산**
   * 여러 주소와 포트를 등록하고, 수락한 연결을 여러 Reactor에 순환 배정할 수 있습니다.
+* **수락 오류 지수 백오프**
+  * 반복적인 AcceptTCP 오류 발생 시 지수 백오프 대기(기본 5ms ~ 1s, Builder.WithAcceptErrorBackoff로 설정 가능)로 바쁜 대기를 방지하며, 연결 수락에 성공하면 대기 시간이 초기화되고 Stop 호출 시 즉시 깨어납니다.
 * **연결별 고루틴 없는 다중 세션 처리**
   * 연결마다 송수신 고루틴을 사용하지 않고, 각 Reactor는 epoll로 이벤트를 받아, 그 이벤트가 발생한 연결의 ClientHandler를 식별해 처리합니다.
 * **보낸 데이터 완료시점**
   * 세션 이벤트가 처리되는 동일한 고루틴에서 Write로 쓰기 요청한 데이터를 OnWritten(streamID)으로 커널 전달 완료를 확인하고, 다음 데이터의 쓰기를 이어갈 수 있습니다.
 * **세션별 멀티 타이머**
-  * 세션 이벤트가 처리되는 동일한 고루틴에서 SetTimeout(timerKey, timeout), OnTimeout(timerKey) 타이머키로 응답 대기·유휴 연결·인증 제한 시간을 각각 관리할 수 있습니다.
+  * 세션 이벤트가 처리되는 동일한 고루틴에서 SetTimeout(timerKey, timeout), OnTimeout(timerKey) 타이머키로 응답 대기, 유휴 연결, 인증 제한 시간을 각각 관리할 수 있습니다.
 * **외부 고루틴에서 세션 제어**
   * HandlerContext의 Write, SetTimeout, UnsetTimeout, Close, AbortiveClose, PostUserEvent, Wake는 외부 고루틴에서 별도의 추가 작업(동기화 작업따위) 없이 호출할 수 있습니다.
 * **원하는 세션에 사용자 데이터셋의 비동기 전달**
@@ -343,6 +368,10 @@ func (this *MyHandler) OnWake(context *erio.HandlerContext) {
 * WithAcceptErrorCallback
   * 연결 수락, Handler 생성, Reactor 등록 요청 과정에서 발생한 오류를 받을 콜백을 설정합니다.
   * 콜백은 각 Acceptor의 수락 루프 고루틴에서 호출됩니다.
+* WithAcceptErrorBackoff(initialDuration time.Duration, maximumDuration time.Duration)
+  * 각 Acceptor에서 반복적인 AcceptTCP 오류가 발생할 때 적용할 지수 백오프 대기 범위(기본 5ms ~ 1s)를 설정합니다.
+  * 두 값 모두 양수여야 하며 initialDuration은 maximumDuration을 넘을 수 없고, 두 값을 같게 주면 고정 대기 시간으로 동작합니다.
+  * 연결 수락에 성공하면 대기 시간이 초기화되고 Stop 호출 시 즉시 중단되며, 설정 검증은 Build에서 수행됩니다.
 * WithClientHandlerFactory
   * ClientHandler 인터페이스의 구현체를 반환하는 Factory 함수를 등록합니다.
   * Factory함수 형식: func(fd FileDescriptor, listenAddress netip.AddrPort) (ClientHandler, error)
@@ -359,7 +388,7 @@ type ReactorParam struct {
 	ErrorCallback        func(error) // Reactor 오류 콜백 함수
 }
 
-// 빈 설정으로 Builder를 생성합니다.
+// 기본 AcceptTCP 오류 백오프(5ms ~ 1s)가 설정된 Builder를 생성합니다.
 func NewBuilder() *Builder
 
 // Reactor 수, Reactor별 이벤트 배치 크기, 명령 대기열 용량, 수신 버퍼 크기와 오류 콜백을 설정합니다.
@@ -368,8 +397,11 @@ func (this *Builder) WithReactor(param ReactorParam) *Builder
 // 리스닝 주소를 추가합니다. 포트가 0이면 시작 시 자동 할당됩니다.
 func (this *Builder) WithListenAddress(listenAddress string) *Builder
 
-// 연결 수락·Handler 생성·Reactor 등록 요청 과정의 오류 콜백을 설정합니다.
+// 연결 수락, Handler 생성, Reactor 등록 요청 과정의 오류 콜백을 설정합니다.
 func (this *Builder) WithAcceptErrorCallback(acceptErrorCallback func(error)) *Builder
+
+// 각 Acceptor에서 반복적인 AcceptTCP 오류가 발생할 때 적용할 지수 백오프 대기 범위(기본 5ms ~ 1s)를 설정합니다.
+func (this *Builder) WithAcceptErrorBackoff(initialDuration time.Duration, maximumDuration time.Duration) *Builder
 
 // 수락한 연결마다 ClientHandler를 생성할 Factory를 설정합니다.
 func (this *Builder) WithClientHandlerFactory(factory ClientHandlerFactory) *Builder
@@ -380,7 +412,7 @@ func (this *Builder) Build() (server *TCPServer, err error)
 
 ### TCPServer
 
-* Builder.Build()로 생성하며, 연결 수락과 Reactor들의 시작·종료를 관리합니다.
+* Builder.Build()로 생성하며, 연결 수락과 Reactor들의 시작, 종료를 관리합니다.
 * Start()는 모든 Reactor를 시작한 뒤 리스닝을 시작합니다.
 * Stop()은 새로운 연결 수락을 중단하고 모든 Reactor를 종료한 뒤 종료 완료를 기다리고, epoll과 eventfd 자원을 해제합니다. Running 상태가 아니면 ErrTCPServerStateNotRunning을 반환하고, 그 외에는 종료 결과와 관계없이 nil을 반환합니다.
 * 리스닝 주소의 인덱스는 등록 순서대로 0부터 시작합니다. 포트를 0으로 지정했다면 Start() 성공 후 실제 할당된 포트를 조회할 수 있습니다.

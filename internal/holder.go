@@ -1,9 +1,15 @@
 package internal
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"golang.org/x/sys/cpu"
+)
 
 type Holder[T any] struct {
+	_     cpu.CacheLinePad
 	value atomic.Pointer[T]
+	_     cpu.CacheLinePad
 }
 
 func (this *Holder[T]) Snapshot() *T {
